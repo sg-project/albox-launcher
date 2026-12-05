@@ -1,0 +1,28 @@
+[[tiles]]
+id = "video"
+label = "Video"
+icon = "▶"
+color = "#315c9b"
+kind = "app"
+
+[[tiles]]
+id = "music"
+label = "Music"
+icon = "♫"
+color = "#7353a6"
+kind = "app"
+
+[[tiles]]
+id = "photos"
+label = "Photos"
+icon = "▧"
+color = "#267b77"
+kind = "app"
+
+[[tiles]]
+id = "settings"
+label = "Settings"
+icon = "⚙"
+color = "#596575"
+kind = "settings"
+
