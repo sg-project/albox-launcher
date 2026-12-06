@@ -5,6 +5,7 @@ edition = "2021"
 build = "build.rs"
 
 [dependencies]
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 slint = { git = "https://github.com/sg-project/slint", rev = "6ad7b01768df168db6ae7d2ae76fcdae76db9200", default-features = false, features = ["std", "compat-1-18", "backend-linuxsgc", "backend-linuxsgc-libinput", "renderer-software"] }

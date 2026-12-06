@@ -2,6 +2,8 @@ export struct TileView {
     label: string,
     icon: string,
     color: color,
+    image: image,
+    has-icon-image: bool,
 }
 
 export component MainWindow inherits Window {
@@ -55,7 +57,8 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         alignment: center;
                         spacing: 12px;
-                        Text { text: tile.icon; color: white; font-size: 46px; horizontal-alignment: center; }
+                        if tile.has-icon-image: Image { source: tile.image; width: 64px; height: 64px; image-fit: contain; }
+                        if !tile.has-icon-image: Text { text: tile.icon; color: white; font-size: 46px; horizontal-alignment: center; }
                         Text { text: tile.label; color: white; font-size: 22px; horizontal-alignment: center; }
                     }
                 }
