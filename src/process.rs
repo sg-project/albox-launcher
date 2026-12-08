@@ -74,13 +74,15 @@ pub fn resolve_program(program: &str, app_dir: &Path) -> PathBuf {
     }
 }
 
+pub type ResolvedAppEnv = (Vec<String>, BTreeMap<String, String>, PathBuf);
+
 pub fn resolve_app_env(
     id: &str,
     app_dir: &Path,
     manifest_env: &BTreeMap<String, String>,
     argv: &[String],
     paths: &RuntimePaths,
-) -> Result<(Vec<String>, BTreeMap<String, String>, PathBuf), String> {
+) -> Result<ResolvedAppEnv, String> {
     let data_dir = paths.data_root.join(id);
     let mut vars = BTreeMap::new();
     for (name, value) in [
@@ -228,7 +230,7 @@ pub fn reap_exited_apps(paths: &RuntimePaths) -> Vec<(String, Option<i32>)> {
             continue;
         };
         let Some(pid) = read_pid(&entry.path()) else {
-            let _ = fs::remove_file(&entry.path());
+            let _ = fs::remove_file(entry.path());
             continue;
         };
         match process_state(pid) {

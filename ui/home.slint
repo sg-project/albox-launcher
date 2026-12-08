@@ -1,0 +1,183 @@
+// Adapted from RustTV (damienmiheev/rusttv, commit 1247e22), licensed MIT.
+// See THIRD_PARTY and LICENSE-MIT.
+import { Dir, Theme } from "theme.slint";
+
+export struct TileView {
+    label: string,
+    icon: string,
+    color: color,
+    image: image,
+    has-icon-image: bool,
+}
+
+component Tile inherits Rectangle {
+    in property <TileView> data;
+    in property <length> u;
+    in property <bool> focused;
+    in property <bool> pressed;
+    in property <int> idle-phase;
+
+    callback hovered();
+    callback clicked();
+    callback scrolled(length);
+
+    property <float> zoom: pressed && focused ? 1.075 : focused ? 1.15 : 1.0;
+    property <bool> sway: focused && !pressed && idle-phase == 1;
+    property <float> sway-amount: sway ? 1 : 0;
+    property <float> sway-turns: sway-amount > 0 ? animation-tick() / 4s : 0;
+
+    width: 250 * u;
+    height: 141 * u;
+    z: focused ? 1 : 0;
+
+    card := Rectangle {
+        width: parent.width * parent.zoom;
+        height: parent.height * parent.zoom;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 12 * root.u;
+        background: root.data.color;
+        drop-shadow-color: root.focused ? #00000080 : #00000040;
+        drop-shadow-blur: root.focused ? 40 * root.u : 8 * root.u;
+        drop-shadow-offset-y: root.focused ? 20 * root.u : 4 * root.u;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        transform-rotation: root.sway-amount * 1.5deg * sin(root.sway-turns * 360deg);
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: parent.border-radius;
+            clip: true;
+
+            if root.data.has-icon-image: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.data.image;
+                image-fit: cover;
+            }
+            if !root.data.has-icon-image: Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.data.icon;
+                font-size: 80 * root.u;
+                color: Theme.text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if root.sway-amount > 0: Rectangle {
+                width: parent.width * 0.6;
+                height: parent.height;
+                x: parent.width * (0.2 + 0.45 * sin(root.sway-turns * 360deg));
+                opacity: root.sway-amount;
+                background: @linear-gradient(90deg, #ffffff00 0%, #ffffff1f 50%, #ffffff00 100%);
+            }
+        }
+
+        if root.focused: Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: parent.border-radius;
+            border-width: 4 * root.u;
+            border-color: Theme.text;
+        }
+    }
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.move { root.hovered(); }
+        }
+        scroll-event(event) => {
+            root.scrolled(-event.delta-y);
+            accept
+        }
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MainWindow inherits Window {
+    in property <[TileView]> tiles;
+    in property <int> focused-index: 0;
+    in property <string> clock-text: "--:--";
+    in property <string> network-text: "Network: Unknown";
+    in property <string> feedback: "";
+    in-out property <bool> pressed: false;
+    in property <int> idle-phase: 0;
+
+    callback move-focus(int);
+    callback activate();
+    callback go-back();
+    callback tile-hovered(int);
+    callback tile-clicked(int);
+    callback tile-scrolled(length);
+
+    property <length> u: self.width / 1920;
+
+    title: "ALBOX";
+    preferred-width: 1280px;
+    preferred-height: 720px;
+    background: Theme.bg;
+    forward-focus: key-handler;
+
+    key-handler := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow { root.move-focus(0); return accept; }
+            if event.text == Key.RightArrow { root.move-focus(1); return accept; }
+            if event.text == Key.UpArrow { root.move-focus(2); return accept; }
+            if event.text == Key.DownArrow { root.move-focus(3); return accept; }
+            if event.text == Key.Return || event.text == " " {
+                root.pressed = true;
+                root.activate();
+                return accept;
+            }
+            if event.text == Key.Escape || event.text == Key.Backspace { root.go-back(); return accept; }
+            reject
+        }
+        key-released(event) => {
+            if event.text == Key.Return || event.text == " " { root.pressed = false; }
+            accept
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        padding: 48 * u;
+        spacing: 24 * u;
+        HorizontalLayout {
+            Text { text: "ALBOX"; color: Theme.text; font-size: 26 * u; font-weight: 700; }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            Text { text: root.clock-text; color: Theme.text; font-size: 24 * u; horizontal-alignment: right; }
+        }
+        Text { text: root.network-text; color: Theme.text-dim; font-size: 17 * u; }
+        Rectangle {
+            VerticalLayout {
+                alignment: center;
+                for row in 2: HorizontalLayout {
+                    alignment: center;
+                    spacing: 48 * u;
+                    for column in 6: Rectangle {
+                        property <int> index: row * 6 + column;
+                        width: 250 * u;
+                        height: 141 * u;
+                        if index < root.tiles.length: Tile {
+                            data: root.tiles[index];
+                            u: root.u;
+                            focused: index == root.focused-index;
+                            pressed: root.pressed;
+                            idle-phase: root.idle-phase;
+                            hovered => { root.tile-hovered(index); }
+                            clicked => { root.tile-clicked(index); }
+                            scrolled(delta) => { root.tile-scrolled(delta); }
+                        }
+                    }
+                }
+            }
+        }
+        Text { text: root.feedback; color: Theme.accent; font-size: 19 * u; }
+        Text {
+            text: "Use the arrow keys or D-pad · OK to select · Back to dismiss";
+            color: Theme.text-dim;
+            font-size: 16 * u;
+        }
+    }
+}

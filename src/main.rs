@@ -3,13 +3,13 @@ use albox_launcher::model::{
     network_status, Direction, Tile, TileAction,
 };
 use albox_launcher::process::{self, RuntimePaths};
+use albox_launcher::{tile_view, MainWindow, TileView};
+use slint::ComponentHandle;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::rc::Rc;
 use std::{fs, time::Duration};
-
-slint::include_modules!();
 
 fn main() -> Result<(), slint::PlatformError> {
     let builtin_tiles = fs::read_to_string("/usr/share/albox-launcher/tiles.toml")
@@ -45,24 +45,25 @@ fn main() -> Result<(), slint::PlatformError> {
                 _ => Direction::Down,
             };
             let count = tiles.borrow().len();
-            let next = move_focus(state.get(), count, 4, direction);
+            let next = move_focus(state.get(), count, 6, direction);
             state.set(next);
             if let Some(window) = window.upgrade() {
                 window.set_focused_index(next as i32);
+                window.set_idle_phase(0);
             }
         });
     }
-    {
+    let activate_at = {
         let window = window.as_weak();
-        let state = state.clone();
         let tiles = tiles.clone();
         let child = child.clone();
         let paths = paths.clone();
-        window.unwrap().on_activate(move || {
+        move |index: usize| {
             let Some(window) = window.upgrade() else {
                 return;
             };
-            let Some(tile) = tiles.borrow().get(state.get()).cloned() else {
+            window.set_idle_phase(0);
+            let Some(tile) = tiles.borrow().get(index).cloned() else {
                 return;
             };
             match &tile.action {
@@ -90,6 +91,53 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
             }
+        }
+    };
+    {
+        let window = window.as_weak();
+        let activate = activate_at.clone();
+        let state = state.clone();
+        window.unwrap().on_activate(move || {
+            if let Some(window) = window.upgrade() {
+                window.set_idle_phase(0);
+            }
+            activate(state.get());
+        });
+    }
+    {
+        let window = window.as_weak();
+        window.unwrap().on_tile_hovered(move |index| {
+            if let Some(window) = window.upgrade() {
+                window.set_focused_index(index);
+                window.set_idle_phase(0);
+            }
+        });
+    }
+    {
+        let window = window.as_weak();
+        let state = state.clone();
+        let activate = activate_at;
+        window.unwrap().on_tile_clicked(move |index| {
+            let index = index.max(0) as usize;
+            state.set(index);
+            if let Some(window) = window.upgrade() {
+                window.set_focused_index(index as i32);
+            }
+            activate(index);
+        });
+    }
+    {
+        let window = window.as_weak();
+        let state = state.clone();
+        let tiles = tiles.clone();
+        window.unwrap().on_tile_scrolled(move |delta| {
+            let direction = if delta > 0.0 { Direction::Down } else { Direction::Up };
+            let next = move_focus(state.get(), tiles.borrow().len(), 6, direction);
+            state.set(next);
+            if let Some(window) = window.upgrade() {
+                window.set_focused_index(next as i32);
+                window.set_idle_phase(0);
+            }
         });
     }
     {
@@ -112,6 +160,17 @@ fn main() -> Result<(), slint::PlatformError> {
             window.set_clock_text(format!("{:02}:{:02}", minutes / 60, minutes % 60).into());
         }
     };
+    let idle_window = window.as_weak();
+    let idle_timer = slint::Timer::default();
+    idle_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(2),
+        move || {
+            if let Some(window) = idle_window.upgrade() {
+                window.set_idle_phase(1);
+            }
+        },
+    );
     let initial_mtimes = apps_root_mtimes(&apps_roots);
     let (_clock_timer, _child_timer) = start_timers(
         apps_roots,
@@ -125,10 +184,12 @@ fn main() -> Result<(), slint::PlatformError> {
         Some(window.as_weak()),
         paths.clone(),
     );
+    let _idle_timer = idle_timer;
 
     window.run()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_timers(
     apps_roots: Vec<PathBuf>,
     builtin: Vec<Tile>,
@@ -371,27 +432,5 @@ mod tests {
         assert!(clock_fired.get() > 0, "1s clock timer did not fire");
 
         let _ = fs::remove_dir_all(&root);
-    }
-}
-
-fn tile_view(tile: &Tile) -> TileView {
-    let digits = tile.color.trim_start_matches('#');
-    let color = u32::from_str_radix(digits.get(..6).unwrap_or("315c9b"), 16)
-        .map(|rgb| slint::Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
-        .unwrap_or(slint::Color::from_rgb_u8(49, 92, 155));
-    let (image, has_icon_image) = match tile
-        .icon_path
-        .as_ref()
-        .and_then(|path| slint::Image::load_from_path(path).ok())
-    {
-        Some(image) => (image, true),
-        None => (slint::Image::default(), false),
-    };
-    TileView {
-        label: tile.label.clone().into(),
-        icon: tile.icon.clone().into(),
-        color,
-        image,
-        has_icon_image,
     }
 }

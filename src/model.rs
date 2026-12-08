@@ -13,9 +13,10 @@ pub enum TileKind {
     Settings,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum TileAction {
+    #[default]
     Builtin,
     Launch {
         argv: Vec<String>,
@@ -35,12 +36,6 @@ pub struct Tile {
     pub action: TileAction,
     #[serde(skip)]
     pub icon_path: Option<PathBuf>,
-}
-
-impl Default for TileAction {
-    fn default() -> Self {
-        TileAction::Builtin
-    }
 }
 
 impl Tile {
@@ -270,15 +265,15 @@ fn resolve_icon(app_dir: &Path, icon: Option<&str>) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-fn parse_app_manifest(
-    app_dir: &Path,
-) -> Option<(
+type ParsedManifest = (
     String,
     Vec<String>,
     BTreeMap<String, String>,
     Option<PathBuf>,
     Option<String>,
-)> {
+);
+
+fn parse_app_manifest(app_dir: &Path) -> Option<ParsedManifest> {
     let contents = fs::read_to_string(app_dir.join("app.toml")).ok()?;
     let manifest: AppManifest = toml::from_str(&contents).ok()?;
     let name = manifest.name.trim();
@@ -486,6 +481,15 @@ kind="app"
         assert_eq!(move_focus(1, 5, 3, Direction::Down), 4);
         assert_eq!(move_focus(4, 5, 3, Direction::Down), 4);
         assert_eq!(move_focus(4, 5, 3, Direction::Up), 1);
+    }
+
+    #[test]
+    fn six_column_grid_wraps_rows() {
+        assert_eq!(move_focus(0, 12, 6, Direction::Right), 1);
+        assert_eq!(move_focus(5, 12, 6, Direction::Right), 5);
+        assert_eq!(move_focus(5, 12, 6, Direction::Down), 11);
+        assert_eq!(move_focus(7, 12, 6, Direction::Up), 1);
+        assert_eq!(move_focus(0, 12, 6, Direction::Left), 0);
     }
 
     #[test]

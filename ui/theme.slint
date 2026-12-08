@@ -1,0 +1,20 @@
+// Adapted from RustTV (damienmiheev/rusttv, commit 1247e22), licensed MIT.
+// See THIRD_PARTY and LICENSE-MIT.
+export global Dir {
+    in property <bool> rtl;
+
+    public pure function x(x: length, width: length, parent: length) -> length {
+        return rtl ? parent - x - width : x;
+    }
+
+    out property <TextHorizontalAlignment> start: rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+    out property <ImageHorizontalAlignment> image-start: rtl ? ImageHorizontalAlignment.right : ImageHorizontalAlignment.left;
+}
+
+export global Theme {
+    out property <color> bg: #0E1014;
+    out property <color> surface: #1C1F26;
+    out property <color> text: #F2F3F5;
+    out property <color> text-dim: #A4A9B4;
+    out property <color> accent: #F5A524;
+}
