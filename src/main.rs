@@ -1,11 +1,13 @@
 use albox_launcher::model::{
-    activation_message, build_tiles, default_apps_dirs, default_tiles, load_tiles, move_focus,
-    network_status, Direction, Tile, TileAction,
+    activation_message, build_tiles, default_apps_dirs, default_tiles, filter_hidden,
+    hidden_file_path, load_hidden, load_tiles, move_focus, network_status, save_hidden,
+    Direction, Tile, TileAction,
 };
-use albox_launcher::process::{self, RuntimePaths};
+use albox_launcher::process::{self, AppStatus, RuntimePaths};
 use albox_launcher::{hero_glow, tile_view, GlowView, MainWindow, TileView};
-use slint::{ComponentHandle, Model};
-use std::cell::RefCell;
+use slint::{ComponentHandle, Model, SharedString};
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::rc::Rc;
@@ -13,12 +15,15 @@ use std::{fs, time::Duration};
 
 const MODE_BROWSE: i32 = 0;
 const MODE_LAUNCHING: i32 = 1;
+pub const HOLD_MS: u64 = 500;
+pub const TOAST_MS: u64 = 4000;
+const COLUMNS: usize = 6;
 
-fn view_at(views: &slint::VecModel<TileView>, index: usize) -> Option<TileView> {
+pub fn view_at(views: &slint::VecModel<TileView>, index: usize) -> Option<TileView> {
     views.row_data(index)
 }
 
-fn set_hero(
+pub fn set_hero(
     window: &MainWindow,
     tiles: &[Tile],
     views: &slint::VecModel<TileView>,
@@ -26,6 +31,9 @@ fn set_hero(
     force: bool,
 ) {
     let (Some(tile), Some(view)) = (tiles.get(index), view_at(views, index)) else {
+        window.set_hero_a(TileView::default());
+        window.set_hero_b(TileView::default());
+        window.set_splash_data(TileView::default());
         return;
     };
     if !force && window.get_focused_index() == index as i32 && window.get_hero_a().label == view.label {
@@ -33,39 +41,75 @@ fn set_hero(
     }
     let glow: GlowView = hero_glow(tile, &view);
     if window.get_hero_a_front() {
-        window.set_hero_b(view);
+        window.set_hero_b(view.clone());
         window.set_hero_b_glow(glow);
         window.set_hero_a_front(false);
     } else {
-        window.set_hero_a(view);
+        window.set_hero_a(view.clone());
         window.set_hero_a_glow(glow);
         window.set_hero_a_front(true);
     }
+    window.set_splash_data(view);
 }
 
-fn main() -> Result<(), slint::PlatformError> {
-    let builtin_tiles = fs::read_to_string("/usr/share/albox-launcher/tiles.toml")
-        .or_else(|_| fs::read_to_string("data/tiles.toml"))
-        .map(|contents| load_tiles(&contents))
-        .unwrap_or_else(|_| default_tiles());
-    let apps_roots: Vec<PathBuf> = default_apps_dirs()
-        .iter()
-        .map(|path| path.to_path_buf())
-        .collect();
+pub fn show_toast(window: &MainWindow, toast_timer: &Rc<slint::Timer>, message: &str) {
+    window.set_toast(message.into());
+    toast_timer.restart();
+}
+
+pub struct LauncherHandles {
+    pub tiles: Rc<RefCell<Vec<Tile>>>,
+    pub views: Rc<slint::VecModel<TileView>>,
+    pub state: Rc<Cell<usize>>,
+    pub hold_timer: Rc<slint::Timer>,
+    pub toast_timer: Rc<slint::Timer>,
+    pub hidden: Rc<RefCell<HashSet<String>>>,
+    pub hidden_path: PathBuf,
+}
+
+fn menu_items(tile: &Tile) -> Vec<String> {
+    match tile.action {
+        TileAction::Builtin => ["Status", "Hide"].map(str::to_string).to_vec(),
+        TileAction::Launch { .. } => ["Start", "Stop", "Status", "Hide"]
+            .map(str::to_string)
+            .to_vec(),
+    }
+}
+
+pub fn wire_window(
+    window: &MainWindow,
+    builtin_tiles: Vec<Tile>,
+    apps_roots: Vec<PathBuf>,
+    paths: RuntimePaths,
+) -> LauncherHandles {
     let roots: Vec<&Path> = apps_roots.iter().map(PathBuf::as_path).collect();
-    let tiles = Rc::new(RefCell::new(build_tiles(builtin_tiles.clone(), &roots)));
-    let window = MainWindow::new()?;
+    let hidden_path = hidden_file_path(&paths.data_root);
+    let hidden = Rc::new(RefCell::new(load_hidden(&hidden_path)));
+    let initial = filter_hidden(build_tiles(builtin_tiles.clone(), &roots), &hidden.borrow());
+    let tiles = Rc::new(RefCell::new(initial));
     let views = Rc::new(slint::VecModel::from(
         tiles.borrow().iter().map(tile_view).collect::<Vec<_>>(),
     ));
     window.set_tiles(views.clone().into());
     window.set_network_text(format!("Network: {}", network_status(None)).into());
-    set_hero(&window, &tiles.borrow(), &views, 0, true);
-    window.set_splash_data(view_at(&views, 0).unwrap_or_default());
-    let state = Rc::new(std::cell::Cell::new(0usize));
+    set_hero(window, &tiles.borrow(), &views, 0, true);
+    let state = Rc::new(Cell::new(0usize));
     let child: Rc<RefCell<Option<(String, Child)>>> = Rc::new(RefCell::new(None));
-    let builtin_for_refresh = builtin_tiles.clone();
-    let paths = RuntimePaths::from_env();
+    let hold_timer = Rc::new(slint::Timer::default());
+    let toast_timer = Rc::new(slint::Timer::default());
+    let held = Rc::new(Cell::new(false));
+    let hold_fired = Rc::new(Cell::new(false));
+
+    let toast_window = window.as_weak();
+    toast_timer.start(
+        slint::TimerMode::SingleShot,
+        Duration::from_millis(TOAST_MS),
+        move || {
+            if let Some(window) = toast_window.upgrade() {
+                window.set_toast("".into());
+            }
+        },
+    );
 
     {
         let window = window.as_weak();
@@ -81,7 +125,7 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             let count = tiles.borrow().len();
             let previous = state.get();
-            let next = move_focus(previous, count, 6, direction);
+            let next = move_focus(previous, count, COLUMNS, direction);
             state.set(next);
             if let Some(window) = window.upgrade() {
                 window.set_focused_index(next as i32);
@@ -92,11 +136,42 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
+
+    let refresh = {
+        let builtin = builtin_tiles.clone();
+        let apps_roots = apps_roots.clone();
+        let tiles = tiles.clone();
+        let views = views.clone();
+        let state = state.clone();
+        let hidden = hidden.clone();
+        let hidden_path = hidden_path.clone();
+        let window = window.as_weak();
+        move || {
+            let visible = filter_hidden(
+                build_tiles(builtin.clone(), &apps_roots.iter().map(PathBuf::as_path).collect::<Vec<_>>()),
+                &load_hidden(&hidden_path),
+            );
+            *hidden.borrow_mut() = load_hidden(&hidden_path);
+            *tiles.borrow_mut() = visible;
+            let fresh = tiles.borrow().iter().map(tile_view).collect::<Vec<_>>();
+            views.set_vec(fresh);
+            let clamped = state.get().min(tiles.borrow().len().saturating_sub(1));
+            state.set(clamped);
+            if let Some(window) = window.upgrade() {
+                window.set_focused_index(clamped as i32);
+                set_hero(&window, &tiles.borrow(), &views, clamped, true);
+                window.set_menu_items(empty_menu());
+                window.set_menu_selected(0);
+            }
+        }
+    };
+
     let activate_at = {
         let window = window.as_weak();
         let tiles = tiles.clone();
         let child = child.clone();
         let paths = paths.clone();
+        let toast = toast_timer.clone();
         move |index: usize| {
             let Some(window) = window.upgrade() else {
                 return;
@@ -105,8 +180,10 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(tile) = tiles.borrow().get(index).cloned() else {
                 return;
             };
-            match &tile.action {
-                TileAction::Builtin => window.set_feedback(activation_message(&tile).into()),
+            match tile.action {
+                TileAction::Builtin => {
+                    show_toast(&window, &toast, &activation_message(&tile));
+                }
                 TileAction::Launch { .. } => {
                     if let Some((_, previous)) = child.borrow_mut().take() {
                         let mut previous = previous;
@@ -125,12 +202,14 @@ fn main() -> Result<(), slint::PlatformError> {
                                     format!("{} is already running", tile.label)
                                 }
                             };
-                            window.set_feedback(message.into());
+                            show_toast(&window, &toast, &message);
                         }
                         Err(error) => {
                             window.set_mode(MODE_BROWSE);
-                            window.set_feedback(
-                                format!("Failed to start {}: {}", tile.label, error).into(),
+                            show_toast(
+                                &window,
+                                &toast,
+                                &format!("Failed to start {}: {}", tile.label, error),
                             );
                         }
                     }
@@ -138,21 +217,64 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     };
+
     {
         let window = window.as_weak();
-        let activate = activate_at.clone();
         let state = state.clone();
         let views = views.clone();
+        let activate = activate_at.clone();
         window.unwrap().on_activate(move || {
             if let Some(window) = window.upgrade() {
                 window.set_idle_phase(0);
                 if let Some(view) = view_at(&views, state.get()) {
-                    window.set_splash_data(view.clone());
+                    window.set_splash_data(view);
                 }
+            }
+            let index = state.get();
+            if let Some(window) = window.upgrade() {
+                window.set_menu_items(empty_menu());
+            }
+            activate(index);
+        });
+    }
+
+    {
+        let window = window.as_weak();
+        let state = state.clone();
+        let views = views.clone();
+        let held = held.clone();
+        let hold_fired = hold_fired.clone();
+        let hold_restart = hold_timer.clone();
+        window.unwrap().on_ok_pressed(move || {
+            held.set(true);
+            hold_fired.set(false);
+            hold_restart.restart();
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            window.set_pressed(true);
+            window.set_idle_phase(0);
+            if let Some(view) = view_at(&views, state.get()) {
+                window.set_splash_data(view);
+            }
+        });
+    }
+
+    {
+        let window = window.as_weak();
+        let state = state.clone();
+        let activate = activate_at.clone();
+        let held = held.clone();
+        let hold_fired = hold_fired.clone();
+        window.unwrap().on_ok_released(move || {
+            held.set(false);
+            if hold_fired.replace(false) {
+                return;
             }
             activate(state.get());
         });
     }
+
     {
         let window = window.as_weak();
         let tiles = tiles.clone();
@@ -168,12 +290,13 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
+
     {
         let window = window.as_weak();
         let state = state.clone();
-        let activate = activate_at;
         let tiles = tiles.clone();
         let views = views.clone();
+        let activate = activate_at.clone();
         window.unwrap().on_tile_clicked(move |index| {
             let index = index.max(0) as usize;
             state.set(index);
@@ -181,12 +304,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 window.set_focused_index(index as i32);
                 set_hero(&window, &tiles.borrow(), &views, index, false);
                 if let Some(view) = view_at(&views, index) {
-                    window.set_splash_data(view.clone());
+                    window.set_splash_data(view);
                 }
             }
             activate(index);
         });
     }
+
     {
         let window = window.as_weak();
         let state = state.clone();
@@ -195,7 +319,7 @@ fn main() -> Result<(), slint::PlatformError> {
         window.unwrap().on_tile_scrolled(move |delta| {
             let direction = if delta > 0.0 { Direction::Down } else { Direction::Up };
             let previous = state.get();
-            let next = move_focus(previous, tiles.borrow().len(), 6, direction);
+            let next = move_focus(previous, tiles.borrow().len(), COLUMNS, direction);
             state.set(next);
             if let Some(window) = window.upgrade() {
                 window.set_focused_index(next as i32);
@@ -206,16 +330,170 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
+
     {
         let window = window.as_weak();
-        window.unwrap().on_go_back(move || {
+        let state = state.clone();
+        let tiles = tiles.clone();
+        window.unwrap().on_tile_context_menu(move |index| {
+            let index = index.max(0) as usize;
+            state.set(index);
             if let Some(window) = window.upgrade() {
-                window.set_mode(MODE_BROWSE);
-                window.set_feedback("".into());
+                window.set_focused_index(index as i32);
+                window.set_pressed(false);
+                if let Some(tile) = tiles.borrow().get(index) {
+                    let items = menu_items(tile);
+                    window.set_menu_items(menu_model(items));
+                }
+                window.set_menu_selected(0);
             }
         });
     }
 
+    {
+        let window = window.as_weak();
+        window.unwrap().on_menu_hovered(move |index| {
+            if let Some(window) = window.upgrade() {
+                window.set_menu_selected(index.max(0));
+            }
+        });
+    }
+
+    {
+        let window = window.as_weak();
+        let state = state.clone();
+        let tiles = tiles.clone();
+        let paths = paths.clone();
+        let toast = toast_timer.clone();
+        let refresh = refresh.clone();
+        let hidden_path = hidden_path.clone();
+        let hidden = hidden.clone();
+        window.unwrap().on_menu_clicked(move |index| {
+            let index = index.max(0) as usize;
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let selected = state.get();
+            let Some(tile) = tiles.borrow().get(selected).cloned() else {
+                return;
+            };
+            let action = window
+                .get_menu_items()
+                .row_data(index)
+                .unwrap_or_default();
+            window.set_menu_items(empty_menu());
+            window.set_menu_selected(0);
+            match action.as_str() {
+                "Start" => activate_at(selected),
+                "Stop" => {
+                    let result = process::stop_app(&tile.id, &paths, process::DEFAULT_STOP_GRACE);
+                    let message = match result {
+                        Ok(true) => format!("Stopped {}", tile.label),
+                        Ok(false) => format!("{} is not running", tile.label),
+                        Err(error) => format!("Failed to stop {}: {}", tile.label, error),
+                    };
+                    show_toast(&window, &toast, &message);
+                }
+                "Status" => {
+                    let message = match process::app_status(&tile.id, &paths) {
+                        AppStatus::Running { pid } => {
+                            format!("{}: Running (pid {pid})", tile.label)
+                        }
+                        AppStatus::Stopped => format!("{}: Stopped", tile.label),
+                        AppStatus::Crashed { code } => {
+                            format!("{}: Crashed (code {code})", tile.label)
+                        }
+                    };
+                    show_toast(&window, &toast, &message);
+                }
+                "Hide" => {
+                    hidden.borrow_mut().insert(tile.id.clone());
+                    if let Err(error) = save_hidden(&hidden_path, &hidden.borrow()) {
+                        show_toast(&window, &toast, &format!("Failed to hide: {error}"));
+                        return;
+                    }
+                    refresh();
+                    show_toast(&window, &toast, &format!("Hid {}", tile.label));
+                }
+                _ => {}
+            }
+        });
+    }
+
+    {
+        let window = window.as_weak();
+        let toast = toast_timer.clone();
+        window.unwrap().on_go_back(move || {
+            if let Some(window) = window.upgrade() {
+                window.set_mode(MODE_BROWSE);
+                window.set_toast("".into());
+                window.set_menu_items(empty_menu());
+                toast.stop();
+            }
+        });
+    }
+
+    {
+        let window = window.as_weak();
+        let tiles = tiles.clone();
+        let state = state.clone();
+        let held = held.clone();
+        let hold_fired = hold_fired.clone();
+        hold_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(HOLD_MS),
+            move || {
+                if !held.get() {
+                    return;
+                }
+                hold_fired.set(true);
+                if let Some(window) = window.upgrade() {
+                    window.set_pressed(false);
+                    window.set_pressed(true);
+                    if let Some(tile) = tiles.borrow().get(state.get()) {
+                        let items = menu_items(tile);
+                        window.set_menu_items(menu_model(items));
+                    }
+                    window.set_menu_selected(0);
+                }
+            },
+        );
+    }
+
+    LauncherHandles {
+        tiles,
+        views,
+        state,
+        hold_timer,
+        toast_timer,
+        hidden,
+        hidden_path,
+    }
+}
+
+fn menu_model(items: Vec<String>) -> slint::ModelRc<SharedString> {
+    Rc::new(slint::VecModel::from(
+        items.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+    ))
+    .into()
+}
+
+fn empty_menu() -> slint::ModelRc<SharedString> {
+    menu_model(Vec::new())
+}
+
+fn main() -> Result<(), slint::PlatformError> {
+    let builtin_tiles = fs::read_to_string("/usr/share/albox-launcher/tiles.toml")
+        .or_else(|_| fs::read_to_string("data/tiles.toml"))
+        .map(|contents| load_tiles(&contents))
+        .unwrap_or_else(|_| default_tiles());
+    let apps_roots: Vec<PathBuf> = default_apps_dirs()
+        .iter()
+        .map(|path| path.to_path_buf())
+        .collect();
+    let paths = RuntimePaths::from_env();
+    let window = MainWindow::new()?;
+    let handles = wire_window(&window, builtin_tiles.clone(), apps_roots.clone(), paths.clone());
     let clock = window.as_weak();
     let clock_tick = move || {
         if let Some(window) = clock.upgrade() {
@@ -241,15 +519,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let initial_mtimes = apps_root_mtimes(&apps_roots);
     let (_clock_timer, _child_timer) = start_timers(
         apps_roots,
-        builtin_for_refresh.clone(),
-        tiles.clone(),
-        views.clone(),
-        child.clone(),
-        Some(state.clone()),
+        builtin_tiles,
+        handles,
         Rc::new(RefCell::new(initial_mtimes)),
         clock_tick,
         Some(window.as_weak()),
-        paths.clone(),
+        paths,
     );
     let _idle_timer = idle_timer;
 
@@ -260,15 +535,19 @@ fn main() -> Result<(), slint::PlatformError> {
 fn start_timers(
     apps_roots: Vec<PathBuf>,
     builtin: Vec<Tile>,
-    tiles: Rc<RefCell<Vec<Tile>>>,
-    views: Rc<slint::VecModel<TileView>>,
-    child: Rc<RefCell<Option<(String, Child)>>>,
-    state: Option<Rc<std::cell::Cell<usize>>>,
+    handles: LauncherHandles,
     last_mtime: Rc<RefCell<Vec<Option<std::time::SystemTime>>>>,
     clock_tick: impl FnMut() + 'static,
     window: Option<slint::Weak<MainWindow>>,
     paths: RuntimePaths,
 ) -> (slint::Timer, slint::Timer) {
+    let LauncherHandles {
+        tiles,
+        views,
+        state,
+        toast_timer,
+        ..
+    } = handles;
     let clock_timer = slint::Timer::default();
     let child_timer = slint::Timer::default();
     let tick_apps_roots = apps_roots.clone();
@@ -277,6 +556,8 @@ fn start_timers(
     let tick_views = views.clone();
     let tick_window = window.clone();
     let tick_state = state.clone();
+    let tick_hidden = hidden_file_path(&paths.data_root);
+    let tick_toast = toast_timer.clone();
     let mut clock_tick = clock_tick;
     clock_timer.start(
         slint::TimerMode::Repeated,
@@ -286,15 +567,18 @@ fn start_timers(
             let mtime = apps_root_mtimes(&tick_apps_roots);
             if mtime != *last_mtime.borrow() {
                 *last_mtime.borrow_mut() = mtime;
-                let roots: Vec<&Path> = tick_apps_roots.iter().map(PathBuf::as_path).collect();
                 refresh_tiles_at(
                     &tick_builtin,
-                    &roots,
+                    &tick_apps_roots,
+                    &tick_hidden,
                     &tick_tiles,
                     &tick_views,
-                    tick_state.as_ref(),
+                    Some(&tick_state),
                     tick_window.as_ref(),
                 );
+                if let Some(Some(window)) = tick_window.as_ref().map(|window| window.upgrade()) {
+                    show_toast(&window, &tick_toast, "Apps updated");
+                }
             }
         },
     );
@@ -316,20 +600,13 @@ fn start_timers(
             }
             previously_running = running;
             if !exited.is_empty() {
-                let mut owned = child.borrow_mut();
-                for (id, _) in &exited {
-                    if owned.as_ref().is_some_and(|(owned_id, _)| owned_id == id) {
-                        *owned = None;
-                    }
-                }
-                drop(owned);
-                let roots: Vec<&Path> = apps_roots.iter().map(PathBuf::as_path).collect();
                 refresh_tiles_at(
                     &builtin,
-                    &roots,
+                    &apps_roots,
+                    &hidden_file_path(&paths.data_root),
                     &tiles,
                     &views,
-                    state.as_ref(),
+                    Some(&state),
                     window.as_ref(),
                 );
                 if let Some(Some(window)) = window.as_ref().map(|window| window.upgrade()) {
@@ -339,10 +616,12 @@ fn start_timers(
                         _ => None,
                     });
                     match failure {
-                        Some(code) => {
-                            window.set_feedback(format!("App exited with code {code}").into());
-                        }
-                        None => window.set_feedback("".into()),
+                        Some(code) => show_toast(
+                            &window,
+                            &toast_timer,
+                            &format!("App exited with code {code}"),
+                        ),
+                        None => show_toast(&window, &toast_timer, "App exited"),
                     }
                 }
             }
@@ -364,13 +643,19 @@ fn apps_root_mtimes(roots: &[PathBuf]) -> Vec<Option<std::time::SystemTime>> {
 
 fn refresh_tiles_at(
     builtin: &[Tile],
-    apps_roots: &[&Path],
+    apps_roots: &[PathBuf],
+    hidden_path: &Path,
     tiles: &Rc<RefCell<Vec<Tile>>>,
-    views: &Rc<slint::VecModel<TileView>>,
-    state: Option<&Rc<std::cell::Cell<usize>>>,
+    views: &slint::VecModel<TileView>,
+    state: Option<&Rc<Cell<usize>>>,
     window: Option<&slint::Weak<MainWindow>>,
 ) {
-    *tiles.borrow_mut() = build_tiles(builtin.to_vec(), apps_roots);
+    let hidden = load_hidden(hidden_path);
+    let fresh_tiles = filter_hidden(
+        build_tiles(builtin.to_vec(), &apps_roots.iter().map(PathBuf::as_path).collect::<Vec<_>>()),
+        &hidden,
+    );
+    *tiles.borrow_mut() = fresh_tiles;
     let fresh = tiles.borrow().iter().map(tile_view).collect::<Vec<_>>();
     views.set_vec(fresh);
     let clamped = state.map(|state| {
@@ -380,8 +665,7 @@ fn refresh_tiles_at(
     });
     if let (Some(clamped), Some(Some(window))) = (clamped, window.map(|window| window.upgrade())) {
         window.set_focused_index(clamped as i32);
-        let fresh = tiles.borrow();
-        set_hero(&window, &fresh, views, clamped, true);
+        set_hero(&window, &tiles.borrow(), views, clamped, true);
     }
 }
 
@@ -428,14 +712,13 @@ mod tests {
         app(&root, "first", "First");
 
         let roots = vec![root.clone()];
-        let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
-        let tiles = Rc::new(RefCell::new(build_tiles(default_tiles(), &root_refs)));
+        let tiles = Rc::new(RefCell::new(build_tiles(default_tiles(), &[root.as_path()])));
         let views = Rc::new(slint::VecModel::from(
             tiles.borrow().iter().map(tile_view).collect::<Vec<_>>(),
         ));
-        let state = Rc::new(std::cell::Cell::new(0));
+        let state = Rc::new(Cell::new(0));
         let last_mtime = Rc::new(RefCell::new(apps_root_mtimes(&roots)));
-        let clock_fired = Rc::new(std::cell::Cell::new(0));
+        let clock_fired = Rc::new(Cell::new(0));
         let clock_count = clock_fired.clone();
         let paths = RuntimePaths {
             pid_dir: root.join("run"),
@@ -451,13 +734,13 @@ mod tests {
         let live_dir = root.join("live");
         fs::create_dir_all(&live_dir).unwrap();
         fs::copy(&live, live_dir.join("app.toml")).unwrap();
-        let launch_tile = albox_launcher::model::Tile {
+        let launch_tile = Tile {
             id: "live".into(),
             label: "First".into(),
             icon: "F".into(),
             color: "#123456".into(),
             kind: albox_launcher::model::TileKind::App,
-            action: albox_launcher::model::TileAction::Launch {
+            action: TileAction::Launch {
                 argv: vec!["/bin/sh".into(), "-c".into(), "sleep 0.2".into()],
                 env: std::collections::BTreeMap::new(),
                 app_dir: live_dir.clone(),
@@ -468,14 +751,19 @@ mod tests {
             process::start_app(&launch_tile, &paths, process::DEFAULT_STOP_GRACE).unwrap(),
             process::StartResult::Started { .. }
         ));
-        let child = Rc::new(RefCell::new(None));
+        let handles = LauncherHandles {
+            tiles: tiles.clone(),
+            views,
+            state,
+            hold_timer: Rc::new(slint::Timer::default()),
+            toast_timer: Rc::new(slint::Timer::default()),
+            hidden: Rc::new(RefCell::new(HashSet::new())),
+            hidden_path: hidden_file_path(&paths.data_root),
+        };
         let (_clock_timer, _child_timer) = start_timers(
             roots,
             default_tiles(),
-            tiles.clone(),
-            views,
-            child.clone(),
-            Some(state),
+            handles,
             last_mtime.clone(),
             move || clock_count.set(clock_count.get() + 1),
             None,
@@ -492,7 +780,7 @@ mod tests {
         slint::platform::update_timers_and_animations();
         assert_eq!(
             process::app_status("live", &paths),
-            albox_launcher::process::AppStatus::Stopped,
+            AppStatus::Stopped,
             "child-exit timer did not reap CLI-style start"
         );
         assert_eq!(clock_fired.get(), 0, "1s clock timer fired early");

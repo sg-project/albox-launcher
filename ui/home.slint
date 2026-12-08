@@ -40,6 +40,39 @@ component TileArtwork inherits Rectangle {
     }
 }
 
+component StatusCorner inherits Rectangle {
+    in property <length> u;
+    in property <length> window-width;
+    in property <string> clock;
+    in property <string> network;
+
+    x: root.window-width - 48 * root.u - 300 * root.u;
+    y: 48 * root.u;
+    width: 300 * root.u;
+    height: 70 * root.u;
+
+    Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 40 * root.u;
+        text: root.clock;
+        color: Theme.text;
+        font-size: 24 * root.u;
+        horizontal-alignment: right;
+    }
+    Text {
+        x: 0;
+        y: 50 * root.u;
+        width: parent.width;
+        height: 20 * root.u;
+        text: root.network;
+        color: Theme.text-dim;
+        font-size: 14 * root.u;
+        horizontal-alignment: right;
+    }
+}
+
 component Tile inherits Rectangle {
     in property <TileView> data;
     in property <length> u;
@@ -51,6 +84,7 @@ component Tile inherits Rectangle {
     callback hovered();
     callback clicked();
     callback scrolled(length);
+    callback context-menu();
 
     property <float> zoom: launching && focused ? 1.6 : pressed && focused ? 1.075 : focused ? 1.15 : 1.0;
     property <bool> sway: focused && !pressed && !launching && idle-phase == 1;
@@ -102,6 +136,9 @@ component Tile inherits Rectangle {
     TouchArea {
         pointer-event(event) => {
             if event.kind == PointerEventKind.move { root.hovered(); }
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.context-menu();
+            }
         }
         scroll-event(event) => {
             root.scrolled(-event.delta-y);
@@ -162,7 +199,9 @@ export component MainWindow inherits Window {
     in property <int> focused-index: 0;
     in property <string> clock-text: "--:--";
     in property <string> network-text: "Network: Unknown";
-    in property <string> feedback: "";
+    in property <string> toast: "";
+    in property <[string]> menu-items: [];
+    in-out property <int> menu-selected: 0;
     in-out property <bool> pressed: false;
     in property <int> idle-phase: 0;
     in property <int> mode: 0;
@@ -172,6 +211,12 @@ export component MainWindow inherits Window {
     in property <GlowView> hero-b-glow;
     in property <bool> hero-a-front: true;
     in property <TileView> splash-data;
+    out property <length> status-x: root.width - 48 * root.u - 300 * root.u;
+    out property <length> status-y: 48 * root.u;
+    out property <length> menu-x: mod(root.focused-index, 6) < 4
+        ? (90 + mod(root.focused-index, 6) * 298 + 250) * root.u
+        : (90 + mod(root.focused-index, 6) * 298 - 250) * root.u;
+    out property <length> menu-y: (root.shelf ? 800 : 90) * root.u;
 
     callback move-focus(int);
     callback activate();
@@ -179,6 +224,11 @@ export component MainWindow inherits Window {
     callback tile-hovered(int);
     callback tile-clicked(int);
     callback tile-scrolled(length);
+    callback tile-context-menu(int);
+    callback ok-pressed();
+    callback ok-released();
+    callback menu-clicked(int);
+    callback menu-hovered(int);
 
     property <length> u: self.width / 1920;
     property <bool> shelf: root.focused-index < 6;
@@ -197,20 +247,41 @@ export component MainWindow inherits Window {
 
     key-handler := FocusScope {
         key-pressed(event) => {
+            if root.menu-items.length > 0 {
+                if event.text == Key.UpArrow {
+                    root.menu-selected = max(root.menu-selected - 1, 0);
+                    return accept;
+                }
+                if event.text == Key.DownArrow {
+                    root.menu-selected = min(root.menu-selected + 1, root.menu-items.length - 1);
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == " " {
+                    root.menu-clicked(root.menu-selected);
+                    return accept;
+                }
+                if event.text == Key.Escape || event.text == Key.Backspace { root.go-back(); return accept; }
+                return accept;
+            }
             if event.text == Key.LeftArrow { root.move-focus(0); return accept; }
             if event.text == Key.RightArrow { root.move-focus(1); return accept; }
             if event.text == Key.UpArrow { root.move-focus(2); return accept; }
             if event.text == Key.DownArrow { root.move-focus(3); return accept; }
             if event.text == Key.Return || event.text == " " {
                 root.pressed = true;
-                root.activate();
+                root.ok-pressed();
                 return accept;
             }
             if event.text == Key.Escape || event.text == Key.Backspace { root.go-back(); return accept; }
             reject
         }
         key-released(event) => {
-            if event.text == Key.Return || event.text == " " { root.pressed = false; }
+            if event.text == Key.Return || event.text == " " {
+                if root.menu-items.length == 0 {
+                    root.ok-released();
+                }
+                root.pressed = false;
+            }
             accept
         }
     }
@@ -240,33 +311,31 @@ export component MainWindow inherits Window {
         font-size: 26 * root.u;
         font-weight: 700;
     }
-    Text {
-        x: root.width - 48 * root.u - 300 * root.u;
-        y: 48 * root.u;
-        width: 300 * root.u;
-        height: 40 * root.u;
-        text: root.clock-text;
-        color: Theme.text;
-        font-size: 24 * root.u;
-        horizontal-alignment: right;
+    StatusCorner {
+        u: root.u;
+        window-width: root.width;
+        clock: root.clock-text;
+        network: root.network-text;
     }
-    Text {
-        x: 48 * root.u;
-        y: 98 * root.u;
-        width: 800 * root.u;
-        height: 32 * root.u;
-        text: root.network-text;
-        color: Theme.text-dim;
-        font-size: 17 * root.u;
-    }
-    Text {
-        x: 48 * root.u;
-        y: 150 * root.u;
-        width: 800 * root.u;
-        height: 32 * root.u;
-        text: root.feedback;
-        color: Theme.accent;
-        font-size: 19 * root.u;
+
+    if root.toast != "": Rectangle {
+        x: 90 * root.u;
+        y: (1020 - 64) * root.u;
+        width: 700 * root.u;
+        height: 64 * root.u;
+        border-radius: 12 * root.u;
+        background: Theme.surface;
+        Text {
+            x: 20 * root.u;
+            y: 0;
+            width: parent.width - 40 * root.u;
+            height: parent.height;
+            text: root.toast;
+            color: Theme.accent;
+            font-size: 19 * root.u;
+            vertical-alignment: center;
+            overflow: elide;
+        }
     }
 
     Rectangle {
@@ -286,6 +355,40 @@ export component MainWindow inherits Window {
             hovered => { root.tile-hovered(i); }
             clicked => { root.tile-clicked(i); }
             scrolled(delta) => { root.tile-scrolled(delta); }
+            context-menu => { root.tile-context-menu(i); }
+        }
+    }
+
+    if root.menu-items.length > 0: menu := Rectangle {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 250 * root.u;
+        height: root.menu-items.length * 56 * root.u;
+        background: Theme.surface;
+        border-radius: 12 * root.u;
+        z: 10;
+
+        for item[index] in root.menu-items: Rectangle {
+            y: index * 56 * root.u;
+            width: parent.width;
+            height: 56 * root.u;
+            background: index == root.menu-selected ? Theme.accent : Theme.surface;
+            border-radius: 10 * root.u;
+            Text {
+                x: 16 * root.u;
+                width: parent.width - 32 * root.u;
+                height: parent.height;
+                text: item;
+                color: index == root.menu-selected ? Theme.bg : Theme.text;
+                font-size: 18 * root.u;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.move { root.menu-hovered(index); }
+                }
+                clicked => { root.menu-clicked(index); }
+            }
         }
     }
 

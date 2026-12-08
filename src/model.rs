@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -404,6 +404,44 @@ pub fn network_status(connected: Option<bool>) -> &'static str {
     }
 }
 
+pub fn hidden_file_path(data_root: &Path) -> PathBuf {
+    data_root.join("hidden.toml")
+}
+
+pub fn load_hidden(path: &Path) -> HashSet<String> {
+    #[derive(Deserialize)]
+    struct HiddenFile {
+        #[serde(default)]
+        hidden: Vec<String>,
+    }
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|contents| toml::from_str::<HiddenFile>(&contents).ok())
+        .map(|file| file.hidden.into_iter().collect())
+        .unwrap_or_default()
+}
+
+pub fn save_hidden(path: &Path, hidden: &HashSet<String>) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let mut ids: Vec<&String> = hidden.iter().collect();
+    ids.sort();
+    #[derive(Serialize)]
+    struct HiddenFile<'a> {
+        hidden: Vec<&'a String>,
+    }
+    let contents = toml::to_string(&HiddenFile { hidden: ids }).map_err(|error| error.to_string())?;
+    fs::write(path, contents).map_err(|error| error.to_string())
+}
+
+pub fn filter_hidden(tiles: Vec<Tile>, hidden: &HashSet<String>) -> Vec<Tile> {
+    tiles
+        .into_iter()
+        .filter(|tile| !hidden.contains(&tile.id))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,6 +684,34 @@ kind="app"
                 "{input} should be refused"
             );
         }
+    }
+
+    #[test]
+    fn hidden_list_round_trips_and_filters_tiles() {
+        let fixture = Fixture::new();
+        let path = hidden_file_path(&fixture.root);
+        assert_eq!(path, fixture.root.join("hidden.toml"));
+        assert!(load_hidden(&path).is_empty());
+
+        let hidden = HashSet::from(["video".to_string(), "quoted\"id".to_string()]);
+        save_hidden(&path, &hidden).unwrap();
+        assert_eq!(load_hidden(&path), hidden);
+        let contents = fs::read_to_string(&path).unwrap();
+        assert!(contents.starts_with("hidden = ["), "{contents}");
+
+        let tiles = vec![
+            default_tiles()[0].clone(),
+            default_tiles()[1].clone(),
+            Tile {
+                id: "quoted\"id".into(),
+                ..default_tiles()[0].clone()
+            },
+        ];
+        let visible = filter_hidden(tiles, &load_hidden(&path));
+        assert_eq!(
+            visible.iter().map(|tile| tile.id.as_str()).collect::<Vec<_>>(),
+            ["music"]
+        );
     }
 
     #[test]
