@@ -53,19 +53,28 @@ fn tiles() -> ModelRc<TileView> {
     Rc::new(VecModel::from(views)).into()
 }
 
-fn draw(
+fn draw_step(
     window: &MinimalSoftwareWindow,
     width: usize,
     height: usize,
+    step_ms: u64,
 ) -> Vec<PremultipliedRgbaColor> {
     slint::platform::update_timers_and_animations();
-    MOCK_MILLIS.fetch_add(400, Ordering::Relaxed);
+    MOCK_MILLIS.fetch_add(step_ms, Ordering::Relaxed);
     slint::platform::update_timers_and_animations();
     let mut buffer = vec![PremultipliedRgbaColor::default(); width * height];
     window.draw_if_needed(|renderer| {
         renderer.render(&mut buffer, width);
     });
     buffer
+}
+
+fn draw(
+    window: &MinimalSoftwareWindow,
+    width: usize,
+    height: usize,
+) -> Vec<PremultipliedRgbaColor> {
+    draw_step(window, width, height, 400)
 }
 
 fn is_color(pixel: &PremultipliedRgbaColor, rgb: (u8, u8, u8)) -> bool {
@@ -128,13 +137,31 @@ fn renders_rusttv_grid_at_720p_and_1080p() {
 
         ui.set_focused_index(0);
         ui.set_pressed(false);
+        ui.set_idle_phase(1);
         let focused = draw(&window, width, height);
+        let focused_next_tick = draw_step(&window, width, height, 100);
+        assert!(
+            focused.iter().zip(&focused_next_tick).all(|(a, b)| {
+                a.alpha == b.alpha && a.red == b.red && a.green == b.green && a.blue == b.blue
+            }),
+            "{width}x{height}: focused tile changed between animation ticks"
+        );
+
+        let u = width as f64 / 1920.0;
+        let interior_y = (805.0 * u) as usize;
+        for frame in [&focused, &focused_next_tick] {
+            for x in (84.0 * u) as usize..=(346.0 * u) as usize {
+                assert!(
+                    is_color(&frame[interior_y * width + x], (255, 0, 0)),
+                    "{width}x{height}: white stripe at x={x} in focused tile interior"
+                );
+            }
+        }
 
         ui.set_pressed(true);
         assert!(ui.get_pressed(), "pressed property did not stick");
         let pressed = draw(&window, width, height);
 
-        let u = width as f64 / 1920.0;
         let row_y = (870.0 * u) as usize;
         let ring = 8.0 * u;
         let rest_w = tile_width(&resting, width, height, row_y, (255, 0, 0));
