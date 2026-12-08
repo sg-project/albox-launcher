@@ -3,13 +3,45 @@ use albox_launcher::model::{
     network_status, Direction, Tile, TileAction,
 };
 use albox_launcher::process::{self, RuntimePaths};
-use albox_launcher::{tile_view, MainWindow, TileView};
-use slint::ComponentHandle;
+use albox_launcher::{hero_glow, tile_view, GlowView, MainWindow, TileView};
+use slint::{ComponentHandle, Model};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::rc::Rc;
 use std::{fs, time::Duration};
+
+const MODE_BROWSE: i32 = 0;
+const MODE_LAUNCHING: i32 = 1;
+
+fn view_at(views: &slint::VecModel<TileView>, index: usize) -> Option<TileView> {
+    views.row_data(index)
+}
+
+fn set_hero(
+    window: &MainWindow,
+    tiles: &[Tile],
+    views: &slint::VecModel<TileView>,
+    index: usize,
+    force: bool,
+) {
+    let (Some(tile), Some(view)) = (tiles.get(index), view_at(views, index)) else {
+        return;
+    };
+    if !force && window.get_focused_index() == index as i32 && window.get_hero_a().label == view.label {
+        return;
+    }
+    let glow: GlowView = hero_glow(tile, &view);
+    if window.get_hero_a_front() {
+        window.set_hero_b(view);
+        window.set_hero_b_glow(glow);
+        window.set_hero_a_front(false);
+    } else {
+        window.set_hero_a(view);
+        window.set_hero_a_glow(glow);
+        window.set_hero_a_front(true);
+    }
+}
 
 fn main() -> Result<(), slint::PlatformError> {
     let builtin_tiles = fs::read_to_string("/usr/share/albox-launcher/tiles.toml")
@@ -28,6 +60,8 @@ fn main() -> Result<(), slint::PlatformError> {
     ));
     window.set_tiles(views.clone().into());
     window.set_network_text(format!("Network: {}", network_status(None)).into());
+    set_hero(&window, &tiles.borrow(), &views, 0, true);
+    window.set_splash_data(view_at(&views, 0).unwrap_or_default());
     let state = Rc::new(std::cell::Cell::new(0usize));
     let child: Rc<RefCell<Option<(String, Child)>>> = Rc::new(RefCell::new(None));
     let builtin_for_refresh = builtin_tiles.clone();
@@ -37,6 +71,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let window = window.as_weak();
         let state = state.clone();
         let tiles = tiles.clone();
+        let views = views.clone();
         window.unwrap().on_move_focus(move |direction| {
             let direction = match direction {
                 0 => Direction::Left,
@@ -45,11 +80,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 _ => Direction::Down,
             };
             let count = tiles.borrow().len();
-            let next = move_focus(state.get(), count, 6, direction);
+            let previous = state.get();
+            let next = move_focus(previous, count, 6, direction);
             state.set(next);
             if let Some(window) = window.upgrade() {
                 window.set_focused_index(next as i32);
                 window.set_idle_phase(0);
+                if next != previous {
+                    set_hero(&window, &tiles.borrow(), &views, next, false);
+                }
             }
         });
     }
@@ -73,6 +112,8 @@ fn main() -> Result<(), slint::PlatformError> {
                         let mut previous = previous;
                         let _ = previous.try_wait();
                     }
+                    window.set_mode(MODE_LAUNCHING);
+                    window.set_pressed(false);
                     match process::start_app(&tile, &paths, process::DEFAULT_STOP_GRACE) {
                         Ok(result) => {
                             let message = match result {
@@ -80,14 +121,18 @@ fn main() -> Result<(), slint::PlatformError> {
                                     format!("Started {}", tile.label)
                                 }
                                 process::StartResult::AlreadyRunning { .. } => {
+                                    window.set_mode(MODE_BROWSE);
                                     format!("{} is already running", tile.label)
                                 }
                             };
                             window.set_feedback(message.into());
                         }
-                        Err(error) => window.set_feedback(
-                            format!("Failed to start {}: {}", tile.label, error).into(),
-                        ),
+                        Err(error) => {
+                            window.set_mode(MODE_BROWSE);
+                            window.set_feedback(
+                                format!("Failed to start {}: {}", tile.label, error).into(),
+                            );
+                        }
                     }
                 }
             }
@@ -97,18 +142,28 @@ fn main() -> Result<(), slint::PlatformError> {
         let window = window.as_weak();
         let activate = activate_at.clone();
         let state = state.clone();
+        let views = views.clone();
         window.unwrap().on_activate(move || {
             if let Some(window) = window.upgrade() {
                 window.set_idle_phase(0);
+                if let Some(view) = view_at(&views, state.get()) {
+                    window.set_splash_data(view.clone());
+                }
             }
             activate(state.get());
         });
     }
     {
         let window = window.as_weak();
+        let tiles = tiles.clone();
+        let views = views.clone();
         window.unwrap().on_tile_hovered(move |index| {
             if let Some(window) = window.upgrade() {
-                window.set_focused_index(index);
+                let index = index.max(0) as usize;
+                if window.get_focused_index() != index as i32 {
+                    window.set_focused_index(index as i32);
+                    set_hero(&window, &tiles.borrow(), &views, index, false);
+                }
                 window.set_idle_phase(0);
             }
         });
@@ -117,11 +172,17 @@ fn main() -> Result<(), slint::PlatformError> {
         let window = window.as_weak();
         let state = state.clone();
         let activate = activate_at;
+        let tiles = tiles.clone();
+        let views = views.clone();
         window.unwrap().on_tile_clicked(move |index| {
             let index = index.max(0) as usize;
             state.set(index);
             if let Some(window) = window.upgrade() {
                 window.set_focused_index(index as i32);
+                set_hero(&window, &tiles.borrow(), &views, index, false);
+                if let Some(view) = view_at(&views, index) {
+                    window.set_splash_data(view.clone());
+                }
             }
             activate(index);
         });
@@ -130,13 +191,18 @@ fn main() -> Result<(), slint::PlatformError> {
         let window = window.as_weak();
         let state = state.clone();
         let tiles = tiles.clone();
+        let views = views.clone();
         window.unwrap().on_tile_scrolled(move |delta| {
             let direction = if delta > 0.0 { Direction::Down } else { Direction::Up };
-            let next = move_focus(state.get(), tiles.borrow().len(), 6, direction);
+            let previous = state.get();
+            let next = move_focus(previous, tiles.borrow().len(), 6, direction);
             state.set(next);
             if let Some(window) = window.upgrade() {
                 window.set_focused_index(next as i32);
                 window.set_idle_phase(0);
+                if next != previous {
+                    set_hero(&window, &tiles.borrow(), &views, next, false);
+                }
             }
         });
     }
@@ -144,6 +210,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let window = window.as_weak();
         window.unwrap().on_go_back(move || {
             if let Some(window) = window.upgrade() {
+                window.set_mode(MODE_BROWSE);
                 window.set_feedback("".into());
             }
         });
@@ -266,6 +333,7 @@ fn start_timers(
                     window.as_ref(),
                 );
                 if let Some(Some(window)) = window.as_ref().map(|window| window.upgrade()) {
+                    window.set_mode(MODE_BROWSE);
                     let failure = exited.iter().find_map(|(_, code)| match code {
                         Some(code) if *code != 0 => Some(*code),
                         _ => None,
@@ -312,6 +380,8 @@ fn refresh_tiles_at(
     });
     if let (Some(clamped), Some(Some(window))) = (clamped, window.map(|window| window.upgrade())) {
         window.set_focused_index(clamped as i32);
+        let fresh = tiles.borrow();
+        set_hero(&window, &fresh, views, clamped, true);
     }
 }
 

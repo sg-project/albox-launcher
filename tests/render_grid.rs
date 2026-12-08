@@ -135,7 +135,7 @@ fn renders_rusttv_grid_at_720p_and_1080p() {
         let pressed = draw(&window, width, height);
 
         let u = width as f64 / 1920.0;
-        let row_y = (height as f64 * 0.45) as usize;
+        let row_y = (870.0 * u) as usize;
         let ring = 8.0 * u;
         let rest_w = tile_width(&resting, width, height, row_y, (255, 0, 0));
         let focus_w = tile_width(&focused, width, height, row_y, (255, 0, 0)) as f64 + ring;

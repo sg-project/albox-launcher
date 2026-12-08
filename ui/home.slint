@@ -1,6 +1,6 @@
 // Adapted from RustTV (damienmiheev/rusttv, commit 1247e22), licensed MIT.
 // See THIRD_PARTY and LICENSE-MIT.
-import { Dir, Theme } from "theme.slint";
+import { Theme } from "theme.slint";
 
 export struct TileView {
     label: string,
@@ -10,19 +10,50 @@ export struct TileView {
     has-icon-image: bool,
 }
 
+export struct GlowView {
+    backdrop: image,
+    base: color,
+}
+
+component TileArtwork inherits Rectangle {
+    in property <TileView> data;
+    in property <length> u;
+
+    background: root.data.color;
+    border-radius: 12 * root.u;
+    clip: true;
+
+    if root.data.has-icon-image: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.data.image;
+        image-fit: cover;
+    }
+    if !root.data.has-icon-image: Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.data.icon;
+        font-size: min(80 * root.u, parent.height * 0.7);
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 component Tile inherits Rectangle {
     in property <TileView> data;
     in property <length> u;
     in property <bool> focused;
     in property <bool> pressed;
+    in property <bool> launching;
     in property <int> idle-phase;
 
     callback hovered();
     callback clicked();
     callback scrolled(length);
 
-    property <float> zoom: pressed && focused ? 1.075 : focused ? 1.15 : 1.0;
-    property <bool> sway: focused && !pressed && idle-phase == 1;
+    property <float> zoom: launching && focused ? 1.6 : pressed && focused ? 1.075 : focused ? 1.15 : 1.0;
+    property <bool> sway: focused && !pressed && !launching && idle-phase == 1;
     property <float> sway-amount: sway ? 1 : 0;
     property <float> sway-turns: sway-amount > 0 ? animation-tick() / 4s : 0;
 
@@ -42,35 +73,21 @@ component Tile inherits Rectangle {
         drop-shadow-offset-y: root.focused ? 20 * root.u : 4 * root.u;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         transform-rotation: root.sway-amount * 1.5deg * sin(root.sway-turns * 360deg);
+        animate width, height { duration: 250ms; easing: ease-out; }
 
-        Rectangle {
+        TileArtwork {
             width: parent.width;
             height: parent.height;
-            border-radius: parent.border-radius;
-            clip: true;
+            data: root.data;
+            u: root.u;
+        }
 
-            if root.data.has-icon-image: Image {
-                width: parent.width;
-                height: parent.height;
-                source: root.data.image;
-                image-fit: cover;
-            }
-            if !root.data.has-icon-image: Text {
-                width: parent.width;
-                height: parent.height;
-                text: root.data.icon;
-                font-size: 80 * root.u;
-                color: Theme.text;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            if root.sway-amount > 0: Rectangle {
-                width: parent.width * 0.6;
-                height: parent.height;
-                x: parent.width * (0.2 + 0.45 * sin(root.sway-turns * 360deg));
-                opacity: root.sway-amount;
-                background: @linear-gradient(90deg, #ffffff00 0%, #ffffff1f 50%, #ffffff00 100%);
-            }
+        if root.sway-amount > 0: Rectangle {
+            width: parent.width * 0.6;
+            height: parent.height;
+            x: parent.width * (0.2 + 0.45 * sin(root.sway-turns * 360deg));
+            opacity: root.sway-amount;
+            background: @linear-gradient(90deg, #ffffff00 0%, #ffffff1f 50%, #ffffff00 100%);
         }
 
         if root.focused: Rectangle {
@@ -94,6 +111,52 @@ component Tile inherits Rectangle {
     }
 }
 
+component HeroLayer inherits Rectangle {
+    in property <TileView> data;
+    in property <GlowView> glow;
+    in property <length> u;
+    in property <float> fade: 1;
+    in property <float> backdrop-fade: 1;
+
+    Image {
+        y: 180 * root.u;
+        width: parent.width;
+        height: 600 * root.u;
+        source: root.glow.backdrop;
+        image-fit: fill;
+        image-rendering: smooth;
+        opacity: root.backdrop-fade;
+        visible: root.backdrop-fade > 0;
+    }
+    Rectangle {
+        x: 90 * root.u;
+        y: 360 * root.u;
+        width: 448 * root.u;
+        height: 252 * root.u;
+        border-radius: 16 * root.u;
+        opacity: root.fade;
+        visible: root.fade > 0;
+        TileArtwork {
+            width: parent.width;
+            height: parent.height;
+            data: root.data;
+            u: root.u;
+        }
+    }
+    Text {
+        x: 90 * root.u;
+        y: 640 * root.u;
+        width: 1740 * root.u;
+        text: root.data.label;
+        font-size: 57 * root.u;
+        font-weight: 500;
+        color: Theme.text;
+        overflow: elide;
+        opacity: root.fade;
+        visible: root.fade > 0;
+    }
+}
+
 export component MainWindow inherits Window {
     in property <[TileView]> tiles;
     in property <int> focused-index: 0;
@@ -102,6 +165,13 @@ export component MainWindow inherits Window {
     in property <string> feedback: "";
     in-out property <bool> pressed: false;
     in property <int> idle-phase: 0;
+    in property <int> mode: 0;
+    in property <TileView> hero-a;
+    in property <TileView> hero-b;
+    in property <GlowView> hero-a-glow;
+    in property <GlowView> hero-b-glow;
+    in property <bool> hero-a-front: true;
+    in property <TileView> splash-data;
 
     callback move-focus(int);
     callback activate();
@@ -111,6 +181,13 @@ export component MainWindow inherits Window {
     callback tile-scrolled(length);
 
     property <length> u: self.width / 1920;
+    property <bool> shelf: root.focused-index < 6;
+    property <float> hero-a-fade: root.hero-a-front ? 1 : 0;
+    property <float> hero-b-fade: root.hero-a-front ? 0 : 1;
+    property <float> hero-b-backdrop: root.hero-a-front ? 0 : 1;
+    animate hero-a-fade { duration: 250ms; }
+    animate hero-b-fade { duration: 250ms; }
+    animate hero-b-backdrop { duration: 250ms; }
 
     title: "ALBOX";
     preferred-width: 1280px;
@@ -138,46 +215,128 @@ export component MainWindow inherits Window {
         }
     }
 
-    VerticalLayout {
-        x: 0;
-        y: 0;
-        padding: 48 * u;
-        spacing: 24 * u;
-        HorizontalLayout {
-            Text { text: "ALBOX"; color: Theme.text; font-size: 26 * u; font-weight: 700; }
-            Rectangle { horizontal-stretch: 1; background: transparent; }
-            Text { text: root.clock-text; color: Theme.text; font-size: 24 * u; horizontal-alignment: right; }
+    HeroLayer {
+        data: root.hero-a;
+        glow: root.hero-a-glow;
+        u: root.u;
+        fade: root.shelf ? root.hero-a-fade : 0;
+        backdrop-fade: root.shelf && root.hero-b-backdrop < 1 ? 1 : 0;
+    }
+    HeroLayer {
+        data: root.hero-b;
+        glow: root.hero-b-glow;
+        u: root.u;
+        fade: root.shelf ? root.hero-b-fade : 0;
+        backdrop-fade: root.shelf ? root.hero-b-backdrop : 0;
+    }
+
+    Text {
+        x: 48 * root.u;
+        y: 48 * root.u;
+        width: 400 * root.u;
+        height: 40 * root.u;
+        text: "ALBOX";
+        color: Theme.text;
+        font-size: 26 * root.u;
+        font-weight: 700;
+    }
+    Text {
+        x: root.width - 48 * root.u - 300 * root.u;
+        y: 48 * root.u;
+        width: 300 * root.u;
+        height: 40 * root.u;
+        text: root.clock-text;
+        color: Theme.text;
+        font-size: 24 * root.u;
+        horizontal-alignment: right;
+    }
+    Text {
+        x: 48 * root.u;
+        y: 98 * root.u;
+        width: 800 * root.u;
+        height: 32 * root.u;
+        text: root.network-text;
+        color: Theme.text-dim;
+        font-size: 17 * root.u;
+    }
+    Text {
+        x: 48 * root.u;
+        y: 150 * root.u;
+        width: 800 * root.u;
+        height: 32 * root.u;
+        text: root.feedback;
+        color: Theme.accent;
+        font-size: 19 * root.u;
+    }
+
+    Rectangle {
+        y: root.shelf ? 800 * root.u : (90 - floor(root.focused-index / 6) * 251) * root.u;
+        height: 0;
+        animate y { duration: 250ms; easing: ease-out; }
+
+        for tile[i] in root.tiles: Tile {
+            x: (90 + mod(i, 6) * 298) * root.u;
+            y: floor(i / 6) * 251 * root.u;
+            data: tile;
+            u: root.u;
+            focused: i == root.focused-index;
+            pressed: root.pressed;
+            launching: root.mode == 1;
+            idle-phase: root.idle-phase;
+            hovered => { root.tile-hovered(i); }
+            clicked => { root.tile-clicked(i); }
+            scrolled(delta) => { root.tile-scrolled(delta); }
         }
-        Text { text: root.network-text; color: Theme.text-dim; font-size: 17 * u; }
+    }
+
+    Text {
+        x: 48 * root.u;
+        y: root.height - 48 * root.u - self.height;
+        text: "Use the arrow keys or D-pad · OK to select · Back to dismiss";
+        color: Theme.text-dim;
+        font-size: 16 * root.u;
+    }
+
+    splash := Rectangle {
+        property <bool> shown: root.mode == 1;
+        background: Theme.bg;
+        opacity: self.shown ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity { duration: self.shown ? 250ms : 150ms; delay: self.shown ? 200ms : 0ms; easing: ease-out; }
+
         Rectangle {
-            VerticalLayout {
-                alignment: center;
-                for row in 2: HorizontalLayout {
-                    alignment: center;
-                    spacing: 48 * u;
-                    for column in 6: Rectangle {
-                        property <int> index: row * 6 + column;
-                        width: 250 * u;
-                        height: 141 * u;
-                        if index < root.tiles.length: Tile {
-                            data: root.tiles[index];
-                            u: root.u;
-                            focused: index == root.focused-index;
-                            pressed: root.pressed;
-                            idle-phase: root.idle-phase;
-                            hovered => { root.tile-hovered(index); }
-                            clicked => { root.tile-clicked(index); }
-                            scrolled(delta) => { root.tile-scrolled(delta); }
-                        }
-                    }
-                }
+            x: (parent.width - self.width) / 2;
+            y: 300 * root.u;
+            width: 500 * root.u;
+            height: 282 * root.u;
+            border-radius: 20 * root.u;
+            TileArtwork {
+                width: parent.width;
+                height: parent.height;
+                data: root.splash-data;
+                u: root.u * 2;
             }
         }
-        Text { text: root.feedback; color: Theme.accent; font-size: 19 * u; }
         Text {
-            text: "Use the arrow keys or D-pad · OK to select · Back to dismiss";
-            color: Theme.text-dim;
-            font-size: 16 * u;
+            x: 0;
+            y: 630 * root.u;
+            width: parent.width;
+            text: root.splash-data.label;
+            font-size: 41 * root.u;
+            font-weight: 500;
+            color: Theme.text;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        for k in 3: Rectangle {
+            property <float> phase: splash.visible ? mod(animation-tick() / 1200ms + k * 0.2, 1) : 0;
+            x: (parent.width - 3 * 18 * root.u - 2 * 22 * root.u) / 2 + k * 40 * root.u;
+            y: 740 * root.u;
+            width: 18 * root.u;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: Theme.accent;
+            opacity: 0.25 + 0.75 * max(0, sin(self.phase * 360deg));
         }
     }
 }
