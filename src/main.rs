@@ -127,6 +127,9 @@ pub fn wire_window(
             let previous = state.get();
             let next = move_focus(previous, count, COLUMNS, direction);
             state.set(next);
+            if next != previous && smoke_mode() {
+                println!("LAUNCHER_FOCUS_MOVED {previous}->{next}");
+            }
             if let Some(window) = window.upgrade() {
                 window.set_focused_index(next as i32);
                 window.set_idle_phase(0);
@@ -182,6 +185,9 @@ pub fn wire_window(
             };
             match tile.action {
                 TileAction::Builtin => {
+                    if smoke_mode() {
+                        println!("LAUNCHER_TILE_ACTIVATED id={}", tile.id);
+                    }
                     show_toast(&window, &toast, &activation_message(&tile));
                 }
                 TileAction::Launch { .. } => {
@@ -482,15 +488,36 @@ fn empty_menu() -> slint::ModelRc<SharedString> {
     menu_model(Vec::new())
 }
 
+/// Controlled-test mode: builtin default tiles only, no app discovery, and
+/// diagnostic markers on stdout. Never set in production.
+fn smoke_mode() -> bool {
+    std::env::var_os("ALBOX_WAYLAND_SMOKE").is_some()
+}
+
 fn main() -> Result<(), slint::PlatformError> {
-    let builtin_tiles = fs::read_to_string("/usr/share/albox-launcher/tiles.toml")
-        .or_else(|_| fs::read_to_string("data/tiles.toml"))
-        .map(|contents| load_tiles(&contents))
-        .unwrap_or_else(|_| default_tiles());
-    let apps_roots: Vec<PathBuf> = default_apps_dirs()
-        .iter()
-        .map(|path| path.to_path_buf())
-        .collect();
+    let smoke = smoke_mode();
+    let builtin_tiles = if smoke {
+        default_tiles()
+    } else {
+        fs::read_to_string("/usr/share/albox-launcher/tiles.toml")
+            .or_else(|_| fs::read_to_string("data/tiles.toml"))
+            .map(|contents| load_tiles(&contents))
+            .unwrap_or_else(|_| default_tiles())
+    };
+    let apps_roots: Vec<PathBuf> = if smoke {
+        Vec::new()
+    } else {
+        default_apps_dirs().iter().map(|path| path.to_path_buf()).collect()
+    };
+    // Report the renderer *request* only; it is not proof of the GPU in use.
+    match std::env::var("SLINT_BACKEND") {
+        Ok(request) if request.contains("software") => println!(
+            "LAUNCHER_RENDERER_REQUEST software reason={}",
+            std::env::var("ALBOX_SOFTWARE_REASON").unwrap_or_else(|_| "unspecified".into())
+        ),
+        Ok(request) => println!("LAUNCHER_RENDERER_REQUEST {request}"),
+        Err(_) => println!("LAUNCHER_RENDERER_REQUEST gl-first"),
+    }
     let paths = RuntimePaths::from_env();
     let window = MainWindow::new()?;
     let handles = wire_window(&window, builtin_tiles.clone(), apps_roots.clone(), paths.clone());
