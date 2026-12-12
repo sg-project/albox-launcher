@@ -99,7 +99,7 @@ component Tile inherits Rectangle {
         border-radius: 12 * root.u;
         background: root.data.color;
         drop-shadow-color: root.focused ? #00000080 : #00000040;
-        drop-shadow-blur: root.focused ? 40 * root.u : 8 * root.u;
+        drop-shadow-blur: root.focused ? min(40 * root.u, 40px) : min(8 * root.u, 8px);
         drop-shadow-offset-y: root.focused ? 20 * root.u : 4 * root.u;
         animate width, height { duration: 250ms; easing: ease-out; }
 
@@ -140,9 +140,12 @@ component HeroLayer inherits Rectangle {
     in property <length> u;
     in property <float> fade: 1;
     in property <float> backdrop-fade: 1;
+    in property <length> grid-x;
+    in property <length> grid-span;
+    in property <length> dy;
 
     Image {
-        y: 180 * root.u;
+        y: 180 * root.u + root.dy;
         width: parent.width;
         height: 600 * root.u;
         source: root.glow.backdrop;
@@ -152,8 +155,8 @@ component HeroLayer inherits Rectangle {
         visible: root.backdrop-fade > 0;
     }
     Rectangle {
-        x: 90 * root.u;
-        y: 360 * root.u;
+        x: root.grid-x;
+        y: 360 * root.u + root.dy;
         width: 448 * root.u;
         height: 252 * root.u;
         border-radius: 16 * root.u;
@@ -167,9 +170,9 @@ component HeroLayer inherits Rectangle {
         }
     }
     Text {
-        x: 90 * root.u;
-        y: 640 * root.u;
-        width: 1740 * root.u;
+        x: root.grid-x;
+        y: 640 * root.u + root.dy;
+        width: root.grid-span;
         text: root.data.label;
         font-size: 57 * root.u;
         font-weight: 500;
@@ -199,10 +202,18 @@ export component MainWindow inherits Window {
     in property <TileView> splash-data;
     out property <length> status-x: root.width - 48 * root.u - 300 * root.u;
     out property <length> status-y: 48 * root.u;
-    out property <length> menu-x: mod(root.focused-index, 6) < 4
-        ? (90 + mod(root.focused-index, 6) * 298 + 250) * root.u
-        : (90 + mod(root.focused-index, 6) * 298 - 250) * root.u;
-    out property <length> menu-y: (root.shelf ? 800 : 90) * root.u;
+    // Responsive geometry: `u` fits the 2000x1080 (6 columns) or 1076x1080
+    // (3 columns) design canvas inside the window; the grid is centred
+    // horizontally and the shelf is anchored to the bottom edge.
+    out property <int> columns: root.width < 1280px ? 3 : 6;
+    out property <length> u: min(root.width / (root.columns == 6 ? 2000 : 1076), root.height / 1080);
+    out property <length> grid-span: ((root.columns - 1) * 298 + 250) * root.u;
+    out property <length> grid-x: (root.width - root.grid-span) / 2;
+    out property <length> bottom-dy: root.height - 1080 * root.u;
+    out property <length> menu-x: mod(root.focused-index, root.columns) < root.columns - 2
+        ? root.grid-x + (mod(root.focused-index, root.columns) * 298 + 250) * root.u
+        : root.grid-x + (mod(root.focused-index, root.columns) * 298 - 250) * root.u;
+    out property <length> menu-y: root.shelf ? 800 * root.u + root.bottom-dy : 90 * root.u;
 
     callback move-focus(int);
     callback activate();
@@ -216,8 +227,7 @@ export component MainWindow inherits Window {
     callback menu-clicked(int);
     callback menu-hovered(int);
 
-    property <length> u: self.width / 1920;
-    property <bool> shelf: root.focused-index < 6;
+    property <bool> shelf: root.focused-index < root.columns;
     property <float> hero-a-fade: root.hero-a-front ? 1 : 0;
     property <float> hero-b-fade: root.hero-a-front ? 0 : 1;
     property <float> hero-b-backdrop: root.hero-a-front ? 0 : 1;
@@ -276,6 +286,9 @@ export component MainWindow inherits Window {
         data: root.hero-a;
         glow: root.hero-a-glow;
         u: root.u;
+        grid-x: root.grid-x;
+        grid-span: root.grid-span;
+        dy: root.bottom-dy / 2;
         fade: root.shelf ? root.hero-a-fade : 0;
         backdrop-fade: root.shelf && root.hero-b-backdrop < 1 ? 1 : 0;
     }
@@ -283,6 +296,9 @@ export component MainWindow inherits Window {
         data: root.hero-b;
         glow: root.hero-b-glow;
         u: root.u;
+        grid-x: root.grid-x;
+        grid-span: root.grid-span;
+        dy: root.bottom-dy / 2;
         fade: root.shelf ? root.hero-b-fade : 0;
         backdrop-fade: root.shelf ? root.hero-b-backdrop : 0;
     }
@@ -290,7 +306,8 @@ export component MainWindow inherits Window {
     Text {
         x: 48 * root.u;
         y: 48 * root.u;
-        width: 400 * root.u;
+        width: min(400 * root.u, root.width - 396 * root.u);
+        overflow: elide;
         height: 40 * root.u;
         text: "ALBOX";
         color: Theme.text;
@@ -305,9 +322,9 @@ export component MainWindow inherits Window {
     }
 
     if root.toast != "": Rectangle {
-        x: 90 * root.u;
-        y: (1020 - 64) * root.u;
-        width: 700 * root.u;
+        x: root.grid-x;
+        y: (1020 - 64) * root.u + root.bottom-dy;
+        width: min(700 * root.u, root.grid-span);
         height: 64 * root.u;
         border-radius: 12 * root.u;
         background: Theme.surface;
@@ -325,13 +342,13 @@ export component MainWindow inherits Window {
     }
 
     Rectangle {
-        y: root.shelf ? 800 * root.u : (90 - floor(root.focused-index / 6) * 251) * root.u;
+        y: root.shelf ? 800 * root.u + root.bottom-dy : (90 - floor(root.focused-index / root.columns) * 251) * root.u;
         height: 0;
         animate y { duration: 250ms; easing: ease-out; }
 
         for tile[i] in root.tiles: Tile {
-            x: (90 + mod(i, 6) * 298) * root.u;
-            y: floor(i / 6) * 251 * root.u;
+            x: root.grid-x + mod(i, root.columns) * 298 * root.u;
+            y: floor(i / root.columns) * 251 * root.u;
             data: tile;
             u: root.u;
             focused: i == root.focused-index;
@@ -380,6 +397,8 @@ export component MainWindow inherits Window {
     Text {
         x: 48 * root.u;
         y: root.height - 48 * root.u - self.height;
+        width: root.width - 96 * root.u;
+        overflow: elide;
         text: "Use the arrow keys or D-pad · OK to select · Back to dismiss";
         color: Theme.text-dim;
         font-size: 16 * root.u;
@@ -394,7 +413,7 @@ export component MainWindow inherits Window {
 
         Rectangle {
             x: (parent.width - self.width) / 2;
-            y: 300 * root.u;
+            y: 300 * root.u + root.bottom-dy / 2;
             width: 500 * root.u;
             height: 282 * root.u;
             border-radius: 20 * root.u;
@@ -407,7 +426,7 @@ export component MainWindow inherits Window {
         }
         Text {
             x: 0;
-            y: 630 * root.u;
+            y: 630 * root.u + root.bottom-dy / 2;
             width: parent.width;
             text: root.splash-data.label;
             font-size: 41 * root.u;
@@ -419,7 +438,7 @@ export component MainWindow inherits Window {
         for k in 3: Rectangle {
             property <float> phase: splash.visible ? mod(animation-tick() / 1200ms + k * 0.2, 1) : 0;
             x: (parent.width - 3 * 18 * root.u - 2 * 22 * root.u) / 2 + k * 40 * root.u;
-            y: 740 * root.u;
+            y: 740 * root.u + root.bottom-dy / 2;
             width: 18 * root.u;
             height: self.width;
             border-radius: self.width / 2;

@@ -168,7 +168,9 @@ fn count_surface_pixels(buffer: &[PremultipliedRgbaColor], width: usize, rect: (
 }
 
 fn check_geometry(ui: &MainWindow, window: &MinimalSoftwareWindow, width: usize, height: usize, label: &str, expected_menu_y: f32) -> Vec<PremultipliedRgbaColor> {
-    let u = width as f32 / 1920.0;
+    let u = ui.get_u();
+    let gx = ui.get_grid_x();
+    let dy = if expected_menu_y > 100.0 { ui.get_bottom_dy() } else { 0.0 };
     let status_x = ui.get_status_x();
     let status_y = ui.get_status_y();
     assert!(
@@ -182,11 +184,11 @@ fn check_geometry(ui: &MainWindow, window: &MinimalSoftwareWindow, width: usize,
     let menu_x = ui.get_menu_x();
     let menu_y = ui.get_menu_y();
     assert!(
-        (menu_y - expected_menu_y * u).abs() < 1.0,
+        (menu_y - (expected_menu_y * u + dy)).abs() < 1.0,
         "{label}: menu y={menu_y}, expected {expected_menu_y}u beside the focused tile"
     );
     assert!(
-        (menu_x - (90.0 + 250.0) * u).abs() < 1.0,
+        (menu_x - (gx + 250.0 * u)).abs() < 1.0,
         "{label}: menu x={menu_x}, expected right of column 0"
     );
     let buffer = draw(window, width, height);
@@ -295,11 +297,11 @@ fn long_press_and_right_click_open_menu_and_drive_status_hide_toast() {
     assert_eq!(handles.state.get(), 0, "closing menu kept tile focus");
 
     window.dispatch_event(WindowEvent::PointerPressed {
-        position: slint::LogicalPosition::new(120.0, 900.0),
+        position: slint::LogicalPosition::new(ui.get_grid_x() + 100.0 * ui.get_u(), 870.0 * ui.get_u() + ui.get_bottom_dy()),
         button: slint::platform::PointerEventButton::Right,
     });
     window.dispatch_event(WindowEvent::PointerReleased {
-        position: slint::LogicalPosition::new(120.0, 900.0),
+        position: slint::LogicalPosition::new(ui.get_grid_x() + 100.0 * ui.get_u(), 870.0 * ui.get_u() + ui.get_bottom_dy()),
         button: slint::platform::PointerEventButton::Right,
     });
     assert_eq!(handles.state.get(), 0);
@@ -489,11 +491,11 @@ fn menu_beside_second_row_tile_uses_tile_offset() {
     arrow(&window, Key::DownArrow);
     assert_eq!(ui.get_focused_index(), 6, "focus reaches the second row");
     window.dispatch_event(WindowEvent::PointerPressed {
-        position: slint::LogicalPosition::new(120.0, 170.0),
+        position: slint::LogicalPosition::new(ui.get_grid_x() + 100.0 * ui.get_u(), 160.0 * ui.get_u()),
         button: slint::platform::PointerEventButton::Right,
     });
     window.dispatch_event(WindowEvent::PointerReleased {
-        position: slint::LogicalPosition::new(120.0, 170.0),
+        position: slint::LogicalPosition::new(ui.get_grid_x() + 100.0 * ui.get_u(), 160.0 * ui.get_u()),
         button: slint::platform::PointerEventButton::Right,
     });
     assert_eq!(menu(&ui), ["Start", "Stop", "Status", "Hide"], "right-click opens the row-1 tile menu");

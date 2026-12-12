@@ -106,16 +106,6 @@ fn tile_width(
     best
 }
 
-fn save_ppm(buffer: &[PremultipliedRgbaColor], width: usize, height: usize, path: &str) {
-    let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
-    for pixel in buffer {
-        ppm.push(pixel.red);
-        ppm.push(pixel.green);
-        ppm.push(pixel.blue);
-    }
-    std::fs::write(path, ppm).unwrap();
-}
-
 #[test]
 fn renders_rusttv_grid_at_720p_and_1080p() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -147,10 +137,12 @@ fn renders_rusttv_grid_at_720p_and_1080p() {
             "{width}x{height}: focused tile changed between animation ticks"
         );
 
-        let u = width as f64 / 1920.0;
-        let interior_y = (805.0 * u) as usize;
+        let u = ui.get_u() as f64;
+        let gx = ui.get_grid_x() as f64;
+        let dy = ui.get_bottom_dy() as f64;
+        let interior_y = (805.0 * u + dy) as usize;
         for frame in [&focused, &focused_next_tick] {
-            for x in (84.0 * u) as usize..=(346.0 * u) as usize {
+            for x in (gx - 6.0 * u) as usize..=(gx + 256.0 * u) as usize {
                 assert!(
                     is_color(&frame[interior_y * width + x], (255, 0, 0)),
                     "{width}x{height}: white stripe at x={x} in focused tile interior"
@@ -162,7 +154,7 @@ fn renders_rusttv_grid_at_720p_and_1080p() {
         assert!(ui.get_pressed(), "pressed property did not stick");
         let pressed = draw(&window, width, height);
 
-        let row_y = (870.0 * u) as usize;
+        let row_y = (870.0 * u + dy) as usize;
         let ring = 8.0 * u;
         let rest_w = tile_width(&resting, width, height, row_y, (255, 0, 0));
         let focus_w = tile_width(&focused, width, height, row_y, (255, 0, 0)) as f64 + ring;
@@ -183,8 +175,5 @@ fn renders_rusttv_grid_at_720p_and_1080p() {
             "{width}x{height}: press {press_w} / rest {rest_w} is not 1.075x"
         );
 
-        if width == 1920 {
-            save_ppm(&focused, width, height, "/home/kiewn/scratch/t697-1920x1080.ppm");
-        }
     }
 }

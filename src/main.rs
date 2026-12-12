@@ -17,6 +17,7 @@ const MODE_BROWSE: i32 = 0;
 const MODE_LAUNCHING: i32 = 1;
 pub const HOLD_MS: u64 = 500;
 pub const TOAST_MS: u64 = 4000;
+/// Fallback when the window is gone; the live count is `MainWindow.columns`.
 const COLUMNS: usize = 6;
 
 pub fn view_at(views: &slint::VecModel<TileView>, index: usize) -> Option<TileView> {
@@ -125,7 +126,8 @@ pub fn wire_window(
             };
             let count = tiles.borrow().len();
             let previous = state.get();
-            let next = move_focus(previous, count, COLUMNS, direction);
+            let columns = window.upgrade().map_or(COLUMNS, |w| w.get_columns() as usize);
+            let next = move_focus(previous, count, columns, direction);
             state.set(next);
             if next != previous && smoke_mode() {
                 println!("LAUNCHER_FOCUS_MOVED {previous}->{next}");
@@ -325,7 +327,8 @@ pub fn wire_window(
         window.unwrap().on_tile_scrolled(move |delta| {
             let direction = if delta > 0.0 { Direction::Down } else { Direction::Up };
             let previous = state.get();
-            let next = move_focus(previous, tiles.borrow().len(), COLUMNS, direction);
+            let columns = window.upgrade().map_or(COLUMNS, |w| w.get_columns() as usize);
+            let next = move_focus(previous, tiles.borrow().len(), columns, direction);
             state.set(next);
             if let Some(window) = window.upgrade() {
                 window.set_focused_index(next as i32);
